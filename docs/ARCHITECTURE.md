@@ -94,6 +94,8 @@ sequenceDiagram
 
 À l'essai sur le matériel, les filtres par shader n'ont pas apporté de gain visible une fois le signal HDMI propre : le flou constaté venait du signal envoyé par le portable source (corrigé en renégociant la liaison, par exemple en passant à 30 Hz puis en revenant à 60 Hz). Un scintillement occasionnel est en outre signalé avec les shaders, en cours d'analyse. Une erreur des shaders pendant la session les désactive pour la suite, sans interrompre l'affichage.
 
+**L'image affichée est retenue une image de plus.** Le GPU exécute les commandes en différé : l'image n'est rendue à Media Foundation qu'une fois que le GPU a fini de la lire (`Renderer::finishFrame`, requête événement Direct3D). Sans cela, Media Foundation peut réécrire la texture pendant sa lecture, d'où des bandes de pixels aléatoires (voir [API_WINDOWS.md §4.6](API_WINDOWS.md#46-partager-le-gpu-avec-media-foundation)).
+
 **Pas de file d'attente.** Si une nouvelle image arrive avant que la précédente ait été affichée, elle la remplace. On préfère sauter une image plutôt qu'accumuler du retard : pour un écran de travail, c'est la fraîcheur qui compte. Avec `SetMaximumFrameLatency(1)` et l'attente sur l'objet de la swap chain, au plus une image est en attente d'affichage.
 
 ## 5. Choix du périphérique et du mode

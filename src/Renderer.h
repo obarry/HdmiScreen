@@ -71,6 +71,10 @@ public:
     // Affiche un écran vide (pas de signal).
     void drawNoSignal();
 
+    // Rend la dernière image capturée à Media Foundation, une fois que le GPU
+    // a fini de la lire. À appeler avant de fermer la capture.
+    void releaseCapturedFrame();
+
 private:
     void createDeviceAndManager();
     void createSwapChain(HWND window);
@@ -82,6 +86,8 @@ private:
                                            const FrameFormat& format);
     bool drawWithShaders(ID3D11Texture2D* texture, UINT subresource, const FrameFormat& format);
     void present();
+    void finishFrame(IMFSample* sample);
+    void waitForGpu();
 
     // --- Direct3D 11 et DXGI ---
     ComPtr<ID3D11Device> device_;                 // le GPU : crée les ressources
@@ -120,6 +126,12 @@ private:
     UpscaleFilter upscale_ = UpscaleFilter::Bicubic;
     UpscaleFilter effectiveFilter_ = UpscaleFilter::VideoProcessor;
     int sharpness_ = 1;
+
+    // --- Retenue de l'image affichée (voir Renderer::finishFrame) ---
+    ComPtr<IMFSample> inFlightSample_;    // image encore utilisée par le GPU
+    ComPtr<ID3D11Query> gpuDoneQuery_;    // « le GPU a-t-il fini l'image précédente ? »
+    bool gpuQueryPending_ = false;
+    bool memoryKindLogged_ = false;       // mémoire GPU ou CPU déjà signalée dans le journal
 
     ScalingMode scaling_ = ScalingMode::Fit;
     bool fullRange_ = false;
