@@ -132,6 +132,12 @@ void Renderer::createDeviceAndManager() {
     throwIfFailed(deviceManager_->ResetDevice(device_.Get(), resetToken_),
                   "IMFDXGIDeviceManager::ResetDevice");
 
+    // [API] Requête « événement » : permet de savoir quand le GPU a terminé
+    // tout le travail soumis avant elle (voir finishFrame).
+    D3D11_QUERY_DESC queryDesc{};
+    queryDesc.Query = D3D11_QUERY_EVENT;
+    throwIfFailed(device_->CreateQuery(&queryDesc, &gpuDoneQuery_), "ID3D11Device::CreateQuery");
+
     // [API] Interfaces « vidéo » du même périphérique et du même contexte.
     throwIfFailed(device_.As(&videoDevice_), "QueryInterface(ID3D11VideoDevice)");
     throwIfFailed(context_.As(&videoContext_), "QueryInterface(ID3D11VideoContext)");
@@ -378,15 +384,23 @@ void Renderer::drawFrame(IMFSample* sample, const FrameFormat& format) {
         // indique laquelle.
         throwIfFailed(dxgiBuffer->GetResource(IID_PPV_ARGS(&texture)), "IMFDXGIBuffer::GetResource");
         throwIfFailed(dxgiBuffer->GetSubresourceIndex(&subresource), "IMFDXGIBuffer::GetSubresourceIndex");
+        if (!memoryKindLogged_) {
+            log::info(L"Images reçues en mémoire GPU (textures fournies par Media Foundation)");
+            memoryKindLogged_ = true;
+        }
     } else {
         // Cas « CPU » : image non compressée livrée en mémoire système.
         texture = uploadFromSystemMemory(buffer.Get(), format);
+        if (!memoryKindLogged_) {
+            log::info(L"Images reçues en mémoire CPU (copiées vers le GPU par HdmiScreen)");
+            memoryKindLogged_ = true;
+        }
     }
 
     // 2. Agrandissement par shaders, si choisi et possible.
     if (drawWithShaders(texture.Get(), subresource, format)) {
         effectiveFilter_ = upscale_;
-        present();
+        finishFrame(sample);
         return;
     }
     effectiveFilter_ = UpscaleFilter::VideoProcessor;
@@ -445,7 +459,52 @@ void Renderer::drawFrame(IMFSample* sample, const FrameFormat& format) {
     throwIfFailed(videoContext_->VideoProcessorBlt(vp, vpOutputView_.Get(), 0, 1, &stream),
                   "ID3D11VideoContext::VideoProcessorBlt");
 
+    finishFrame(sample);
+}
+
+// -----------------------------------------------------------------------------
+// Fin d'image : garder l'image capturée tant que le GPU la lit
+// -----------------------------------------------------------------------------
+// [API] Piège de synchronisation CPU/GPU. Les commandes Direct3D (copie,
+// processeur vidéo, shaders) ne sont pas exécutées pendant l'appel : elles
+// sont mises en file, et le GPU les traite un peu plus tard. Si l'on rendait
+// tout de suite l'image (IMFSample) à Media Foundation, celle-ci pourrait
+// réutiliser sa mémoire pour l'image SUIVANTE alors que le GPU n'a pas fini de
+// lire la précédente : on afficherait une image à moitié réécrite, sous forme
+// de bandes de pixels aléatoires.
+//
+// On garde donc l'image jusqu'à ce qu'une requête « événement », placée après
+// ses commandes, indique que le GPU a terminé. En pratique, l'attente ne
+// coûte rien : quand l'image suivante arrive, 16 ms plus tard, le GPU a fini
+// depuis longtemps.
+
+void Renderer::finishFrame(IMFSample* sample) {
     present();
+    waitForGpu();               // l'image PRÉCÉDENTE n'est plus lue par le GPU…
+    inFlightSample_ = sample;   // … on peut la rendre (ComPtr : Release de l'ancienne)
+    context_->End(gpuDoneQuery_.Get());   // marqueur placé après les commandes de cette image
+    gpuQueryPending_ = true;
+}
+
+void Renderer::waitForGpu() {
+    if (!gpuQueryPending_) {
+        return;
+    }
+    // [API] GetData renvoie S_FALSE tant que le GPU n'a pas atteint le marqueur.
+    // On attend au plus 250 ms, pour ne jamais bloquer l'interface indéfiniment.
+    const ULONGLONG deadline = GetTickCount64() + 250;
+    BOOL done = FALSE;
+    while (context_->GetData(gpuDoneQuery_.Get(), &done, sizeof(done), 0) == S_FALSE &&
+           GetTickCount64() < deadline) {
+        Sleep(0);   // laisse la main aux autres threads sans dormir réellement
+    }
+    gpuQueryPending_ = false;
+}
+
+void Renderer::releaseCapturedFrame() {
+    waitForGpu();
+    inFlightSample_.Reset();
+    memoryKindLogged_ = false;   // le prochain boîtier sera de nouveau signalé
 }
 
 // Renvoie une texture NV12 que les shaders peuvent lire, ou nullptr.

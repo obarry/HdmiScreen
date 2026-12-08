@@ -317,6 +317,8 @@ bool App::tryOpenCapture() {
 }
 
 void App::closeCapture() {
+    // L'image encore affichée appartient à la capture : la rendre avant d'arrêter.
+    renderer_->releaseCapturedFrame();
     if (session_) {
         session_->stop();
         session_.Reset();

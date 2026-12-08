@@ -346,7 +346,11 @@ Quand le boîtier envoie du MJPEG, le décodeur matériel écrit l'image décod�
 3. comme le périphérique est alors utilisé par deux threads, on active son verrou interne (`ID3D10Multithread::SetMultithreadProtected(TRUE)`) ;
 4. à la réception, `IMFDXGIBuffer::GetResource` donne la texture et `GetSubresourceIndex` sa position : les décodeurs écrivent souvent dans un **tableau** de textures.
 
-L'image ne passe ainsi jamais par la mémoire CPU. Quand le boîtier envoie du YUY2 non compressé, l'image arrive en mémoire CPU (il n'y a rien à décoder) et `Renderer::uploadFromSystemMemory` la copie vers le GPU.
+L'image ne passe ainsi jamais par la mémoire CPU.
+
+**Piège : le GPU travaille en différé.** Une commande Direct3D (`CopySubresourceRegion`, `VideoProcessorBlt`, `Draw`) n'est pas exécutée pendant l'appel : elle est mise en file, et le GPU la traite un peu plus tard. Si l'on rendait l'image (`IMFSample`) à Media Foundation dès la fin de `drawFrame`, celle-ci pourrait réutiliser la même texture pour l'image suivante pendant que le GPU lit encore la précédente. On verrait alors une image à moitié réécrite : des **bandes horizontales de pixels aléatoires**, fugaces. `Renderer::finishFrame` garde donc l'image affichée jusqu'à ce qu'une **requête événement** (`ID3D11Query` de type `D3D11_QUERY_EVENT`, placée par `End` après les commandes de l'image et interrogée par `GetData`) confirme que le GPU a terminé. C'est l'équivalent GPU d'un `join` sur un travail asynchrone.
+
+Le journal indique au début de chaque capture si les images arrivent en mémoire GPU ou en mémoire CPU. Quand le boîtier envoie du YUY2 non compressé, l'image arrive en mémoire CPU (il n'y a rien à décoder) et `Renderer::uploadFromSystemMemory` la copie vers le GPU.
 
 ---
 
